@@ -5,7 +5,9 @@ import os
 
 # Each translation produces ASCII binary digits, one per dictionary row.
 ALPHABET = ord('z') + 1
-TABLES = [b'0' * c + b'1' + b'0' * (255 - c) for c in range(ALPHABET)]
+TABLES = [None] * ord('a') + [
+    b'0' * c + b'1' + b'0' * (255 - c) for c in range(ord('a'), ALPHABET)
+]
 # BITS[-1] is the low bit. Include space for the extra START row.
 BITS = [1 << i for i in range(500, -1, -1)]
 
@@ -20,12 +22,29 @@ def distance(start, end, block, n, stride):
     if stride == 2:
         return 1
     # A duplicate START has identical neighbors and cannot shorten a path.
+    block = bytearray(block)
     block += start
-    first = block[::stride]
-    second = block[1::stride]
-    left = [None] * ALPHABET
-    right = [None] * ALPHABET
-    columns = [(block[j::stride], [None] * ALPHABET) for j in range(2, stride - 1)]
+    columns = []
+    initial = []
+    for j, letter in enumerate(end):
+        col = block[j::stride]
+        mask = int(col.translate(TABLES[letter]), 2)
+        # Equal END masks force two positions to change together. If START
+        # lies outside those rows, no sequence of single edits can enter.
+        if mask in initial and not mask & 1:
+            return -1
+        initial.append(mask)
+        cache = [None] * ALPHABET
+        cache[letter] = mask
+        columns.append((col, cache))
+
+    first, left = columns.pop()
+    second, right = columns.pop()
+    if columns:
+        last, tail = columns.pop()
+    else:
+        # A constant extra position leaves two-letter distances unchanged.
+        last, tail = bytes(n + 1), [(2 << n) - 1]
 
     front = 1 << (n - offset // stride)
     back = 1
@@ -44,7 +63,7 @@ def distance(start, end, block, n, stride):
             # Columns and the bit table both count rows from the right.
             i = -front.bit_length()
 
-            # Materialize only the letter masks the search actually uses.
+            # Build other letter masks only on first use.
             a = left[first[i]]
             if a is None:
                 left[first[i]] = a = int(first.translate(TABLES[first[i]]), 2)
@@ -61,6 +80,11 @@ def distance(start, end, block, n, stride):
                 # A mismatch here requires an exact match up to this point.
                 near = same | (near & mask)
                 same &= mask
+            # Only the near mask is needed after the last column.
+            mask = tail[last[i]]
+            if mask is None:
+                tail[last[i]] = mask = int(last.translate(TABLES[last[i]]), 2)
+            near = same | (near & mask)
             if near & back:
                 return steps
             layer |= near
@@ -72,6 +96,7 @@ def distance(start, end, block, n, stride):
 
 def solve(data):
     answers = []
+    recent = {}
     pos = 0
     # Each batch has its own count. Skip entire dictionaries by byte offset.
     while pos < len(data):
@@ -80,12 +105,20 @@ def solve(data):
         pos = eol + 1
         for _ in range(count):
             eol = data.index(b'\n', pos)
-            start, end, size = data[pos:eol].split()
+            header = data[pos:eol]
+            start, end, size = header.split()
             n = int(size)
             stride = len(start) + 1
             pos = eol + 1
             stop = pos + n * stride
-            answers.append(str(distance(start, end, data[pos:stop], n, stride)))
+            # Identical headers can precede different dictionaries.
+            cached = recent.get(header)
+            if cached and data.startswith(data[pos:stop], cached[0]):
+                result = cached[1]
+            else:
+                result = str(distance(start, end, data[pos:stop], n, stride))
+                recent[header] = pos, result
+            answers.append(result)
             pos = stop
     return '\n'.join(answers) + '\n'
 
